@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>DateMap</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<!-- Matt's page for reports. It holds nothing private: what was reported comes from the decide-report server function, after the passcode.
+     The secret part of the link is after the "#", which browsers never send. Before putting this online, put the function's address in
+     both places that say https://tibigzopgybtddfxpumj.supabase.co (docs/GO_LIVE.md). -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src https://tibigzopgybtddfxpumj.supabase.co; img-src https://tibigzopgybtddfxpumj.supabase.co; form-action 'none'; base-uri 'none'">
+<style>
+  :root { color-scheme: dark }
+  body { margin: 0; padding: 24px 20px 60px; background: #160c12; color: #fff5f8; font: 17px/1.45 -apple-system, system-ui, sans-serif }
+  main { max-width: 480px; margin: 0 auto }
+  h1 { font-size: 26px; margin: 12px 0 8px }
+  p { margin: 8px 0; color: #d9c5cf; overflow-wrap: anywhere }
+  blockquote { margin: 16px 0; padding: 16px; border-radius: 16px; background: #2a1822; color: #fff5f8; white-space: pre-wrap; overflow-wrap: anywhere }
+  img { display: block; width: 100%; border-radius: 16px; margin: 16px 0 }
+  label { display: block; margin: 16px 0 }
+  input[type=password] { box-sizing: border-box; width: 100%; padding: 14px; border-radius: 12px; border: 1px solid #6b4a5a; background: #2a1822; color: inherit; font: inherit }
+  input[type=checkbox] { width: 20px; height: 20px; vertical-align: -4px; margin-right: 8px }
+  a { color: #ff9fc0 }
+  button { display: block; width: 100%; min-height: 50px; margin: 12px 0; border: 0; border-radius: 25px; background: #fbe4ec; color: #2a1822; font: inherit; font-weight: 600 }
+  button.other { background: #3a2230; color: #fff5f8 }
+  button.danger { background: #ff8078; color: #2a0c0a }
+  button:disabled { opacity: .5 }
+</style>
+</head>
+<body>
+<main id="page" aria-live="polite"></main>
+<script>
+'use strict'
+const ADDRESS = 'https://tibigzopgybtddfxpumj.supabase.co/functions/v1/decide-report'
+const PASSCODE = 'datemap-reports-passcode'
+const REASONS = {
+  closed: 'Closed for good', not_real: 'Not a real place', private_home: "Someone's home, or private", unsafe: 'Unsafe', twice: "It's on the map twice",
+  rude: 'Rude or hateful', sexual_or_violent: 'Sexual or violent', private_details: "Gives away someone's private details", not_this_place: 'Not about this place',
+  spam: 'Spam or an advert', intimate: 'An intimate photo shared without consent', something_else: 'Something else', waiting: 'Waiting for its first check',
+}
+const TYPES = { restaurant: 'Restaurant', bar_pub: 'Bar or pub', cafe: 'Café', experience: 'Experience', park_garden: 'Park or garden', museum_gallery: 'Museum or gallery', hotel_spa: 'Hotel or spa', other: 'Other' }
+const page = document.getElementById('page')
+const token = location.hash.slice(1)
+
+// Only ever as plain text: what people wrote must never run as part of this page.
+function add(kind, words, more) {
+  const it = document.createElement(kind)
+  if (words) it.textContent = words
+  Object.assign(it, more)
+  page.append(it)
+  return it
+}
+const clear = () => page.replaceChildren()
+const say = (title, words) => { clear(); add('h1', title); if (words) add('p', words) }
+
+async function ask(action, stop, seen) {
+  const answer = await fetch(ADDRESS, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store',
+    body: JSON.stringify({ token, passcode: localStorage.getItem(PASSCODE) ?? '', action, stop, seen }),
+  })
+  return { status: answer.status, body: await answer.json() }
+}
+
+function askForPasscode(wrong) {
+  say('DateMap reports', wrong ? "That isn't the passcode. After ten wrong tries this link is shut for an hour." : 'Type your passcode. This device remembers it.')
+  const label = add('label', 'Passcode')
+  const box = document.createElement('input')
+  Object.assign(box, { type: 'password', autocomplete: 'current-password' })
+  label.append(box)
+  add('button', 'Open', { onclick: () => { localStorage.setItem(PASSCODE, box.value); open() } })
+  box.focus()
+}
+
+async function open() {
+  if (!token) return say('Nothing to see here')
+  if (!localStorage.getItem(PASSCODE)) return askForPasscode(false)
+  say('Opening…')
+  let answer
+  try { answer = await ask('look') } catch { return failed(open) }
+  if (answer.status === 403) { localStorage.removeItem(PASSCODE); return askForPasscode(true) }
+  if (answer.status === 429) return say('Too many wrong tries', 'This link is shut for an hour. Then try again.')
+  if (answer.status === 404) return say("This link doesn't work", 'It has run out, or the report has been deleted.')
+  if (answer.status !== 200) return failed(open)
+  show(answer.body.report)
+}
+
+function failed(again) {
+  say("That didn't work", 'Nothing was changed, as far as this page can tell. Try again to see.')
+  add('button', 'Try again', { onclick: again })
+}
+
+function show(report) {
+  clear()
+  if (report.decision) {
+    return say({ kept: 'You kept this', removed: 'You removed this', gone: 'It had already gone' }[report.decision], `Decided on ${report.decided_on}.`)
+  }
+  add('h1', report.waiting ? 'A photo to check' : `A ${report.kind} was reported`)
+  // Numbers, never names: enough to tell twenty reports from twenty people.
+  const people = new Set(report.reports.map((one) => one.person).filter(Boolean)).size
+  const gone = report.reports.some((one) => !one.person && one.reason !== 'waiting')
+  if (report.reports.length > 1 && people > 0) add('p', `${report.reports.length} reports, from ${people === 1 ? 'one person' : `${people} people`}${gone ? ' and some deleted accounts' : ''}`)
+  for (const one of report.reports) add('p', (people > 1 && one.person ? `Person ${one.person}: ` : '') + (REASONS[one.reason] ?? one.reason) + (one.words ? `: “${one.words}”` : ''))
+  if (report.place) add('p', `Place: ${report.place}${report.address ? `, ${report.address}` : ''}`)
+  if (report.type) add('p', `Type: ${TYPES[report.type] ?? report.type}`)
+  if (report.map) { const line = add('p'); const link = document.createElement('a'); Object.assign(link, { href: report.map, textContent: 'See where it is', target: '_blank', rel: 'noopener noreferrer' }); line.append(link) }
+  if (report.description) add('blockquote', report.description)
+  if (report.words) add('blockquote', report.words)
+  // Every version somebody reported, so changing it since can't hide it.
+  const others = (all, now) => (all ?? []).filter((one) => one !== now)
+  for (const one of others(report.said, report.words)) {
+    add('p', report.gone ? 'It said:' : "When it was reported it said this, and it doesn't now:")
+    add('blockquote', one)
+  }
+  if (report.stars) add('p', `${report.stars} out of 5 stars`)
+  if (report.name) add('p', `Shown beside it: ${report.name}`)
+  for (const one of others(report.names, report.name)) add('p', `The name beside it when it was reported: ${one}`)
+  if (report.picture) add('img', '', { src: report.picture, alt: 'The photo' })
+  if (report.their_copies) add('p', `They posted the same photo ${report.their_copies} more ${report.their_copies === 1 ? 'time' : 'times'}. Remove takes every one.`)
+  if (report.other_copies) add('p', `Other people posted the same photo ${report.other_copies} ${report.other_copies === 1 ? 'time' : 'times'}. Remove leaves those.`)
+  if (report.gone) add('p', "It isn't on DateMap any more. Either button closes the report.")
+  add('button', 'Keep', { className: 'other', onclick: () => confirmIt(report, 'keep') })
+  add('button', 'Remove', { className: 'danger', onclick: () => confirmIt(report, 'remove') })
+}
+
+function confirmIt(report, action) {
+  const removing = action === 'remove'
+  say(removing ? `Remove this ${report.kind}?` : `Keep this ${report.kind}?`,
+    removing ? (report.kind === 'place' ? 'It goes from the public map. Anyone who has it in a plan, list or date still has it.' : 'It goes for everyone, for good. Whoever posted it is told.')
+      : report.waiting ? 'Everyone will be able to see it.' : 'It stays, and whoever reported it sees it again.')
+  let stop
+  if (removing && report.can_stop) {
+    const label = add('label')
+    stop = document.createElement('input')
+    stop.type = 'checkbox'
+    label.append(stop, 'Also stop this person posting. Their private things keep working.')
+  }
+  const yes = add('button', removing ? 'Yes, remove it' : 'Yes, keep it', { className: removing ? 'danger' : '' })
+  const no = add('button', 'Go back', { className: 'other', onclick: () => show(report) })
+  yes.onclick = async () => {
+    yes.disabled = no.disabled = true
+    let answer
+    try { answer = await ask(action, Boolean(stop?.checked), report.seen) } catch { return failed(open) }
+    if (answer.status !== 200) return failed(open)
+    const { result } = answer.body
+    if (result === 'changed') {
+      say('Something is new', 'It was changed or reported again since you opened this page, so nothing was done.')
+      add('button', 'Show me', { onclick: open })
+      return
+    }
+    say(result === 'done' ? (removing ? 'Removed' : 'Kept') : result === 'already' ? 'Already decided' : 'It had already gone', result === 'already' ? 'Nothing was changed just now.' : '')
+  }
+}
+// A second link opened in the same tab.
+addEventListener('hashchange', () => location.reload())
+open()
+</script>
+</body>
+</html>
